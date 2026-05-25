@@ -3,6 +3,9 @@ BROKER_PORT = 1883
 BROKER_USER = ""
 BROKER_PASS = ""
 
+BROKER_HOST_DIGI = "mqtt.cloud.digieye.io"
+BROKER_PORT_DIGI = 1883
+
 SILENCE_TIMEOUT = 60 * 1  # seconds without a message before prediction kicks in
 
 DEVICES = [
@@ -298,6 +301,6 @@ DEVICES = [
 
 # {device_id} is replaced at runtime
 SUBSCRIBE_TOPIC = "devices/{device_id}/events"
-PUBLISH_TOPIC = "devices/{device_id}/predicted"
+PUBLISH_TOPIC = "nextronic/devices/{device_id}/predicted"
 
 BUFFER_SIZE = 2  # number of records kept per device for regression

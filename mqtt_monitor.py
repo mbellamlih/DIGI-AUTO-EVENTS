@@ -1,7 +1,9 @@
+from datetime import datetime, UTC
 import json
 import logging
 import signal
 import sys
+import random
 import threading
 import time
 from collections import deque
@@ -20,15 +22,27 @@ log = logging.getLogger(__name__)
 
 _stop_event = threading.Event()
 
-WATCHDOG_INTERVAL = 5  # seconds between silence checks
+WATCHDOG_INTERVAL = 60 * 1  # seconds between silence checks
 
 # Per-device state
 buffers: dict[str, deque] = {d: deque(maxlen=config.BUFFER_SIZE) for d in config.DEVICES}
+
+now = time.time()
+interval = WATCHDOG_INTERVAL  # 5 minutes in seconds
+
+for device_id in config.DEVICES:
+    start_time = now - (49 * interval)
+
+    for i in range(50):
+        buffers[device_id].append({
+            "timestamp": start_time + (i * interval),
+            "value": random.uniform(2, 8),
+            "connected": 1
+        })
+
 last_seen: dict[str, float] = {d: time.time() for d in config.DEVICES}
 predicting: dict[str, bool] = {d: False for d in config.DEVICES}
 _lock = threading.Lock()
-
-from datetime import datetime
 
 
 def hex_combine(start, end, data):
@@ -125,6 +139,12 @@ def on_connect(client: mqtt.Client, userdata, flags, reason_code, properties):
         client.subscribe(topic)
         log.info("Subscribed to %s", topic)
 
+def on_connect_digi(client: mqtt.Client, userdata, flags, reason_code, properties):
+    if reason_code.is_failure:
+        log.error("Failed to connect to broker: %s", reason_code)
+        return
+    log.info("Connected to broker %s:%d", config.BROKER_HOST_DIGI, config.BROKER_PORT_DIGI)
+
 
 def on_message(client: mqtt.Client, userdata, msg):
     # Extract device_id from topic: devices/<id>/events[/...]
@@ -161,7 +181,7 @@ def on_message(client: mqtt.Client, userdata, msg):
             print(buffers[device_id])
 
 
-def watchdog(client: mqtt.Client):
+def watchdog(client: mqtt.Client, client1: mqtt.Client):
     while not _stop_event.is_set():
         _stop_event.wait(timeout=WATCHDOG_INTERVAL)
         now = time.time()
@@ -189,17 +209,22 @@ def watchdog(client: mqtt.Client):
                     predicting[device_id] = True
 
                 predicted_value, predicted_ts = predict_next(buf)
+                
+                dt = datetime.fromtimestamp(round(predicted_ts, 3), UTC)
+
+                formatted = dt.strftime("%Y-%m-%d %H:%M:%S UTC")
 
                 payload = json.dumps(
                     {
-                        "device_id": device_id,
-                        "value": round(predicted_value, 6),
-                        "timestamp": round(predicted_ts, 3),
+                        "imei": device_id,
+                        "temperature": round(predicted_value, 6),
+                        "dt": formatted,
+                        "operator": 1,
                         "predicted": True,
                     }
                 )
                 topic = config.PUBLISH_TOPIC.format(device_id=device_id)
-                client.publish(topic, payload)
+                client1.publish(topic, payload)
                 log.info("Published prediction for %s → value=%.4f", device_id, predicted_value)
 
                 # Append synthetic record so next prediction builds on it
@@ -215,6 +240,8 @@ def main():
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
 
+    # connect old broker
+
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
 
     if config.BROKER_USER:
@@ -225,7 +252,15 @@ def main():
 
     client.connect(config.BROKER_HOST, config.BROKER_PORT, keepalive=60)
 
-    t = threading.Thread(target=watchdog, args=(client,), daemon=True)
+    # connect new broker
+
+    client1 = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+
+    client1.on_connect = on_connect_digi
+
+    client1.connect(config.BROKER_HOST_DIGI, config.BROKER_PORT_DIGI, keepalive=60)
+    
+    t = threading.Thread(target=watchdog, args=(client,client1,), daemon=True)
     t.start()
 
     log.info(
@@ -235,10 +270,13 @@ def main():
     )
 
     client.loop_start()
+    client1.loop_start()
     _stop_event.wait()
     log.info("Stopping MQTT client")
     client.loop_stop()
     client.disconnect()
+    client1.loop_stop()
+    client1.disconnect()
     log.info("Stopped")
 
 
